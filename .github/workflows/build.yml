@@ -4,7 +4,15 @@ name: Build Veylo APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veylo-build
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -25,7 +33,7 @@ jobs:
         with:
           channel: stable
 
-      - name: Generate fresh Android project
+      - name: Generate Android project
         run: |
           rm -rf android
           flutter create --platforms=android --org com.veylo --project-name veylo .
@@ -33,11 +41,18 @@ jobs:
       - name: Get packages
         run: flutter pub get
 
-      - name: Build Veylo APK
-        run: flutter build apk --release
+      - name: Build APK
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "Build attempt $i failed. Waiting before retry..."
+            sleep 30
+          done
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Veylo-Android
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
