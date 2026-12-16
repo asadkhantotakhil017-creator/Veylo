@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -16,9 +17,12 @@ class VeyloApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'VEYLO',
+      title: 'Veylo',
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF080808),
+        scaffoldBackgroundColor: const Color(0xFF101014),
+        colorScheme: const ColorScheme.dark(
+          primary: Colors.deepPurpleAccent,
+        ),
       ),
       home: const AuthGate(),
     );
@@ -38,12 +42,9 @@ class AuthGate extends StatelessWidget {
             body: Center(child: CircularProgressIndicator()),
           );
         }
-
-        if (snapshot.hasData) {
-          return const HomePage();
-        }
-
-        return const LoginPage();
+        return snapshot.data == null
+            ? const LoginPage()
+            : const UsersPage();
       },
     );
   }
@@ -60,26 +61,31 @@ class _LoginPageState extends State<LoginPage> {
   final email = TextEditingController();
   final password = TextEditingController();
   final name = TextEditingController();
-
-  bool isRegister = true;
+  bool register = false;
   bool loading = false;
 
   Future<void> submit() async {
     setState(() => loading = true);
-
     try {
-      if (isRegister) {
-        final result = await FirebaseAuth.instance
+      UserCredential result;
+      if (register) {
+        result = await FirebaseAuth.instance
             .createUserWithEmailAndPassword(
           email: email.text.trim(),
           password: password.text.trim(),
         );
 
-        if (name.text.trim().isNotEmpty) {
-          await result.user?.updateDisplayName(name.text.trim());
-        }
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(result.user!.uid)
+            .set({
+          'name': name.text.trim(),
+          'email': email.text.trim(),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       } else {
-        await FirebaseAuth.instance.signInWithEmailAndPassword(
+        result = await FirebaseAuth.instance
+            .signInWithEmailAndPassword(
           email: email.text.trim(),
           password: password.text.trim(),
         );
@@ -90,104 +96,58 @@ class _LoginPageState extends State<LoginPage> {
           SnackBar(content: Text(e.message ?? e.code)),
         );
       }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
   }
 
   @override
-  void dispose() {
-    email.dispose();
-    password.dispose();
-    name.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(25),
-            child: Column(
-              children: [
-                const Icon(Icons.forum, size: 75, color: Colors.blue),
-                const SizedBox(height: 15),
-                const Text(
-                  'VEYLO',
-                  style: TextStyle(
-                    fontSize: 38,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 7,
-                    color: Colors.blue,
-                  ),
-                ),
-                const Text('CONNECT THE WORLD'),
-                const SizedBox(height: 40),
-
-                Text(
-                  isRegister ? 'Create Account' : 'Welcome Back',
-                  style: const TextStyle(fontSize: 25),
-                ),
-
-                const SizedBox(height: 25),
-
-                if (isRegister)
-                  TextField(
-                    controller: name,
-                    decoration: const InputDecoration(
-                      labelText: 'Full Name',
-                      prefixIcon: Icon(Icons.person),
-                    ),
-                  ),
-
-                const SizedBox(height: 15),
-
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(25),
+          child: Column(
+            children: [
+              const Icon(Icons.forum, size: 75, color: Colors.deepPurpleAccent),
+              const SizedBox(height: 15),
+              const Text('VEYLO', style: TextStyle(
+                fontSize: 32, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 25),
+              if (register)
                 TextField(
-                  controller: email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Email Address',
-                    prefixIcon: Icon(Icons.email),
-                  ),
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Name'),
                 ),
-
-                const SizedBox(height: 15),
-
-                TextField(
-                  controller: password,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: Icon(Icons.lock),
-                  ),
-                ),
-
-                const SizedBox(height: 25),
-
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: loading ? null : submit,
-                    child: loading
-                        ? const CircularProgressIndicator()
-                        : Text(isRegister ? 'CREATE ACCOUNT' : 'LOG IN'),
-                  ),
-                ),
-
-                TextButton(
-                  onPressed: () {
-                    setState(() => isRegister = !isRegister);
-                  },
-                  child: Text(
-                    isRegister
-                        ? 'Already have an account? Log in'
-                        : 'Create a new account',
-                  ),
-                ),
-              ],
-            ),
+              TextField(
+                controller: email,
+                decoration: const InputDecoration(labelText: 'Email'),
+              ),
+              TextField(
+                controller: password,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Password'),
+              ),
+              const SizedBox(height: 20),
+              ElevatedButton(
+                onPressed: loading ? null : submit,
+                child: Text(loading
+                    ? 'Please wait...'
+                    : register ? 'Create account' : 'Login'),
+              ),
+              TextButton(
+                onPressed: () => setState(() => register = !register),
+                child: Text(register
+                    ? 'Already have an account? Login'
+                    : 'Create new account'),
+              ),
+            ],
           ),
         ),
       ),
@@ -195,38 +155,204 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
-class HomePage extends StatelessWidget {
-  const HomePage({super.key});
+class UsersPage extends StatelessWidget {
+  const UsersPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
+    final current = FirebaseAuth.instance.currentUser!;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('VEYLO'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.logout),
             onPressed: () => FirebaseAuth.instance.signOut(),
+            icon: const Icon(Icons.logout),
           ),
         ],
       ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.forum, size: 80, color: Colors.blue),
-            const Text(
-              'Welcome to VEYLO!',
-              style: TextStyle(fontSize: 25),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: FirebaseFirestore.instance
+            .collection('users').snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Could not load users'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final users = snapshot.data!.docs
+              .where((doc) => doc.id != current.uid)
+              .toList();
+
+          if (users.isEmpty) {
+            return const Center(
+              child: Text('No other users yet. Create another account.'),
+            );
+          }
+
+          return ListView.builder(
+            itemCount: users.length,
+            itemBuilder: (context, index) {
+              final user = users[index];
+              final data = user.data() as Map<String, dynamic>;
+
+              return ListTile(
+                leading: const CircleAvatar(
+                  child: Icon(Icons.person),
+                ),
+                title: Text(data['name'] ?? 'User'),
+                subtitle: Text(data['email'] ?? ''),
+                onTap: () {
+                  Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => ChatPage(
+                      otherId: user.id,
+                      otherName: data['name'] ?? 'User',
+                    ),
+                  ));
+                },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class ChatPage extends StatefulWidget {
+  final String otherId;
+  final String otherName;
+
+  const ChatPage({
+    super.key,
+    required this.otherId,
+    required this.otherName,
+  });
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final message = TextEditingController();
+  final current = FirebaseAuth.instance.currentUser!;
+
+  String get chatId {
+    final ids = [current.uid, widget.otherId]..sort();
+    return '${ids[0]}_${ids[1]}';
+  }
+
+  Future<void> sendMessage() async {
+    final text = message.text.trim();
+    if (text.isEmpty) return;
+
+    message.clear();
+
+    final chat = FirebaseFirestore.instance
+        .collection('chats').doc(chatId);
+
+    await chat.set({
+      'participants': [current.uid, widget.otherId],
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    await chat.collection('messages').add({
+      'senderId': current.uid,
+      'text': text,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  @override
+  void dispose() {
+    message.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final messages = FirebaseFirestore.instance
+        .collection('chats').doc(chatId)
+        .collection('messages')
+        .orderBy('createdAt', descending: true);
+
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.otherName)),
+      body: Column(
+        children: [
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>(
+              stream: messages.snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(child: Text('Chat error'));
+                }
+                if (!snapshot.hasData) {
+                  return const Center(
+                    child: CircularProgressIndicator(),
+                  );
+                }
+
+                final docs = snapshot.data!.docs;
+
+                if (docs.isEmpty) {
+                  return const Center(child: Text('Start a conversation'));
+                }
+
+                return ListView.builder(
+                  reverse: true,
+                  itemCount: docs.length,
+                  itemBuilder: (context, index) {
+                    final data =
+                        docs[index].data() as Map<String, dynamic>;
+                    final mine = data['senderId'] == current.uid;
+
+                    return Align(
+                      alignment: mine
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.all(8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: mine
+                              ? Colors.deepPurple
+                              : Colors.grey.shade800,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(data['text'] ?? ''),
+                      ),
+                    );
+                  },
+                );
+              },
             ),
-            const SizedBox(height: 15),
-            Text(user?.email ?? ''),
-            const SizedBox(height: 20),
-            const Text('Your account is connected.'),
-          ],
-        ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: message,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a message...',
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: sendMessage,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
