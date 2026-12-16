@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "620133958384",
+    "project_id": "veylo-1340c",
+    "storage_bucket": "veylo-1340c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:620133958384:android:d6773f806b6ea39863f835",
+        "android_client_info": {
+          "package_name": "com.veylo.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCehOBC2thevNBKJeAiISh06g3Hl6RNX7w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
