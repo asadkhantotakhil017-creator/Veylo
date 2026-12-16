@@ -4,7 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-Future<void> main() async {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   runApp(const VeyloApp());
@@ -19,45 +19,24 @@ class VeyloApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Veylo',
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF101014),
+        scaffoldBackgroundColor: const Color(0xFF101010),
         colorScheme: const ColorScheme.dark(
           primary: Colors.deepPurpleAccent,
         ),
       ),
-      home: const AuthGate(),
+      home: const AuthPage(),
     );
   }
 }
 
-class AuthGate extends StatelessWidget {
-  const AuthGate({super.key});
+class AuthPage extends StatefulWidget {
+  const AuthPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        return snapshot.data == null
-            ? const LoginPage()
-            : const UsersPage();
-      },
-    );
-  }
+  State<AuthPage> createState() => _AuthPageState();
 }
 
-class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
-
-  @override
-  State<LoginPage> createState() => _LoginPageState();
-}
-
-class _LoginPageState extends State<LoginPage> {
+class _AuthPageState extends State<AuthPage> {
   final email = TextEditingController();
   final password = TextEditingController();
   final name = TextEditingController();
@@ -67,14 +46,14 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> submit() async {
     setState(() => loading = true);
     try {
+      final auth = FirebaseAuth.instance;
       UserCredential result;
+
       if (register) {
-        result = await FirebaseAuth.instance
-            .createUserWithEmailAndPassword(
+        result = await auth.createUserWithEmailAndPassword(
           email: email.text.trim(),
           password: password.text.trim(),
         );
-
         await FirebaseFirestore.instance
             .collection('users')
             .doc(result.user!.uid)
@@ -84,22 +63,15 @@ class _LoginPageState extends State<LoginPage> {
           'createdAt': FieldValue.serverTimestamp(),
         });
       } else {
-        result = await FirebaseAuth.instance
-            .signInWithEmailAndPassword(
+        result = await auth.signInWithEmailAndPassword(
           email: email.text.trim(),
           password: password.text.trim(),
-        );
-      }
-    } on FirebaseAuthException catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message ?? e.code)),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e')),
+          SnackBar(content: Text(e.toString())),
         );
       }
     } finally {
@@ -112,11 +84,11 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(25),
+          padding: const EdgeInsets.all(24),
           child: Column(
             children: [
               const Icon(Icons.forum, size: 75, color: Colors.deepPurpleAccent),
-              const SizedBox(height: 15),
+              const SizedBox(height: 12),
               const Text('VEYLO', style: TextStyle(
                 fontSize: 32, fontWeight: FontWeight.bold)),
               const SizedBox(height: 25),
@@ -137,9 +109,8 @@ class _LoginPageState extends State<LoginPage> {
               const SizedBox(height: 20),
               ElevatedButton(
                 onPressed: loading ? null : submit,
-                child: Text(loading
-                    ? 'Please wait...'
-                    : register ? 'Create account' : 'Login'),
+                child: Text(loading ? 'Please wait...' :
+                    register ? 'Create account' : 'Login'),
               ),
               TextButton(
                 onPressed: () => setState(() => register = !register),
@@ -155,64 +126,43 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
-class UsersPage extends StatelessWidget {
-  const UsersPage({super.key});
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
 
   @override
   Widget build(BuildContext context) {
     final current = FirebaseAuth.instance.currentUser!;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('VEYLO'),
         actions: [
           IconButton(
-            onPressed: () => FirebaseAuth.instance.signOut(),
             icon: const Icon(Icons.logout),
+            onPressed: () => FirebaseAuth.instance.signOut(),
           ),
         ],
       ),
       body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('users').snapshots(),
+        stream: FirebaseFirestore.instance.collection('users').snapshots(),
         builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Center(child: Text('Could not load users'));
-          }
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-
           final users = snapshot.data!.docs
-              .where((doc) => doc.id != current.uid)
-              .toList();
-
-          if (users.isEmpty) {
-            return const Center(
-              child: Text('No other users yet. Create another account.'),
-            );
-          }
+              .where((u) => u.id != current.uid).toList();
 
           return ListView.builder(
             itemCount: users.length,
             itemBuilder: (context, index) {
               final user = users[index];
-              final data = user.data() as Map<String, dynamic>;
-
               return ListTile(
-                leading: const CircleAvatar(
-                  child: Icon(Icons.person),
-                ),
-                title: Text(data['name'] ?? 'User'),
-                subtitle: Text(data['email'] ?? ''),
-                onTap: () {
-                  Navigator.push(context, MaterialPageRoute(
-                    builder: (_) => ChatPage(
-                      otherId: user.id,
-                      otherName: data['name'] ?? 'User',
-                    ),
-                  ));
-                },
+                leading: const CircleAvatar(child: Icon(Icons.person)),
+                title: Text(user['name'] ?? 'User'),
+                subtitle: Text(user['email'] ?? ''),
+                onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) =>
+                    ChatPage(otherId: user.id,
+                      otherName: user['name'] ?? 'User'))),
               );
             },
           );
@@ -225,12 +175,7 @@ class UsersPage extends StatelessWidget {
 class ChatPage extends StatefulWidget {
   final String otherId;
   final String otherName;
-
-  const ChatPage({
-    super.key,
-    required this.otherId,
-    required this.otherName,
-  });
+  const ChatPage({super.key, required this.otherId, required this.otherName});
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -238,78 +183,71 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final message = TextEditingController();
-  final current = FirebaseAuth.instance.currentUser!;
 
   String get chatId {
-    final ids = [current.uid, widget.otherId]..sort();
-    return '${ids[0]}_${ids[1]}';
+    final ids = [
+      FirebaseAuth.instance.currentUser!.uid,
+      widget.otherId
+    ]..sort();
+    return ids.join('_');
   }
 
-  Future<void> sendMessage() async {
-    final text = message.text.trim();
-    if (text.isEmpty) return;
-
-    message.clear();
-
-    final chat = FirebaseFirestore.instance
-        .collection('chats').doc(chatId);
-
-    await chat.set({
-      'participants': [current.uid, widget.otherId],
-      'updatedAt': FieldValue.serverTimestamp(),
+  Future<void> send() async {
+    if (message.text.trim().isEmpty) return;
+    final ref = FirebaseFirestore.instance.collection('chats').doc(chatId);
+    await ref.set({
+      'participants': [
+        FirebaseAuth.instance.currentUser!.uid,
+        widget.otherId
+      ],
     }, SetOptions(merge: true));
 
-    await chat.collection('messages').add({
-      'senderId': current.uid,
-      'text': text,
+    await ref.collection('messages').add({
+      'text': message.text.trim(),
+      'senderId': FirebaseAuth.instance.currentUser!.uid,
       'createdAt': FieldValue.serverTimestamp(),
     });
-  }
-
-  @override
-  void dispose() {
-    message.dispose();
-    super.dispose();
+    message.clear();
   }
 
   @override
   Widget build(BuildContext context) {
-    final messages = FirebaseFirestore.instance
-        .collection('chats').doc(chatId)
-        .collection('messages')
-        .orderBy('createdAt', descending: true);
-
     return Scaffold(
-      appBar: AppBar(title: Text(widget.otherName)),
+      appBar: AppBar(
+        title: Text(widget.otherName),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.call),
+            onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Voice calling setup is next')),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.videocam),
+            onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Video calling setup is next')),
+            ),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
-              stream: messages.snapshots(),
+              stream: FirebaseFirestore.instance
+                  .collection('chats').doc(chatId)
+                  .collection('messages')
+                  .orderBy('createdAt')
+                  .snapshots(),
               builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Center(child: Text('Chat error'));
-                }
                 if (!snapshot.hasData) {
-                  return const Center(
-                    child: CircularProgressIndicator(),
-                  );
+                  return const Center(child: CircularProgressIndicator());
                 }
-
-                final docs = snapshot.data!.docs;
-
-                if (docs.isEmpty) {
-                  return const Center(child: Text('Start a conversation'));
-                }
-
-                return ListView.builder(
-                  reverse: true,
-                  itemCount: docs.length,
-                  itemBuilder: (context, index) {
-                    final data =
-                        docs[index].data() as Map<String, dynamic>;
-                    final mine = data['senderId'] == current.uid;
-
+                return ListView(
+                  children: snapshot.data!.docs.map((doc) {
+                    final data = doc.data() as Map<String, dynamic>;
+                    final mine = data['senderId'] ==
+                        FirebaseAuth.instance.currentUser!.uid;
                     return Align(
                       alignment: mine
                           ? Alignment.centerRight
@@ -318,38 +256,34 @@ class _ChatPageState extends State<ChatPage> {
                         margin: const EdgeInsets.all(8),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: mine
-                              ? Colors.deepPurple
-                              : Colors.grey.shade800,
+                          color: mine ? Colors.deepPurple : Colors.grey[800],
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Text(data['text'] ?? ''),
                       ),
                     );
-                  },
+                  }).toList(),
                 );
               },
             ),
           ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: message,
-                      decoration: const InputDecoration(
-                        hintText: 'Write a message...',
-                      ),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: message,
+                    decoration: const InputDecoration(
+                      hintText: 'Write a message...',
                     ),
                   ),
-                  IconButton(
-                    onPressed: sendMessage,
-                    icon: const Icon(Icons.send),
-                  ),
-                ],
-              ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.send),
+                  onPressed: send,
+                ),
+              ],
             ),
           ),
         ],
