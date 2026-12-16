@@ -94,6 +94,12 @@ jobs:
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.debug
+                  }
+              }
           }
 
           flutter {
@@ -146,8 +152,14 @@ jobs:
       - name: Build APK
         run: flutter build apk --release
 
+      - name: Verify APK
+        run: |
+          test -s build/app/outputs/flutter-apk/app-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Veylo-Android
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
