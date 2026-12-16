@@ -2,10 +2,10 @@
 name: Build Veylo APK
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,8 +19,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Save Firebase config
+        run: |
+          if [ -f android/app/google-services.json ]; then
+            cp android/app/google-services.json /tmp/google-services.json
+          fi
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -37,22 +43,31 @@ jobs:
         run: |
           rm -rf android
           flutter create --platforms=android --org com.veylo --project-name veylo .
+          if [ -f /tmp/google-services.json ]; then
+            mkdir -p android/app
+            cp /tmp/google-services.json android/app/google-services.json
+          fi
+
+      - name: Add Firebase packages
+        run: |
+          flutter pub add firebase_core:^3.15.2
+          flutter pub add firebase_auth:^5.7.0
+          flutter pub add cloud_firestore:^5.6.12
+          flutter pub add flutter_webrtc:^1.8.0
+
+      - name: Configure Google Services
+        run: |
+          sed -i '/id("dev.flutter.flutter-plugin-loader")/a\    id("com.google.gms.google-services") version "4.4.2" apply false' android/settings.gradle.kts
+          sed -i '/id("dev.flutter.flutter-gradle-plugin")/a\    id("com.google.gms.google-services")' android/app/build.gradle.kts
 
       - name: Get packages
         run: flutter pub get
 
       - name: Build APK
-        run: |
-          for i in 1 2 3; do
-            flutter build apk --release && exit 0
-            echo "Build attempt $i failed. Waiting before retry..."
-            sleep 30
-          done
-          exit 1
+        run: flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Veylo-Android
           path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
