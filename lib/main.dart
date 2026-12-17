@@ -7,15 +7,19 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 final auth = FirebaseAuth.instance;
 final db = FirebaseFirestore.instance;
 
+const purple = Color(0xFF7654F6);
+const background = Color(0xFF101018);
+const cardColor = Color(0xFF242432);
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   runApp(const VeyloApp());
 }
 
-void showMessage(BuildContext context, String text) {
+void showMessage(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text(text)),
+    SnackBar(content: Text(message)),
   );
 }
 
@@ -25,16 +29,23 @@ class VeyloApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
       title: 'VEYLO',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF101018),
+        scaffoldBackgroundColor: background,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.deepPurpleAccent,
+          seedColor: purple,
           brightness: Brightness.dark,
         ),
         useMaterial3: true,
+        inputDecorationTheme: const InputDecorationTheme(
+          filled: true,
+          fillColor: cardColor,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.all(Radius.circular(14)),
+          ),
+        ),
       ),
       home: const AuthGate(),
     );
@@ -52,7 +63,11 @@ class AuthGate extends StatelessWidget {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const LoadingPage();
         }
-        if (snapshot.data == null) return const LoginPage();
+
+        if (snapshot.data == null) {
+          return const LoginPage();
+        }
+
         return const HomePage();
       },
     );
@@ -70,6 +85,8 @@ class LoadingPage extends StatelessWidget {
   }
 }
 
+// ---------------- LOGIN AND REGISTER ----------------
+
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -82,7 +99,7 @@ class _LoginPageState extends State<LoginPage> {
   final password = TextEditingController();
   final username = TextEditingController();
 
-  bool register = false;
+  bool isRegister = false;
   bool loading = false;
   bool hidePassword = true;
 
@@ -92,61 +109,68 @@ class _LoginPageState extends State<LoginPage> {
     final name = username.text.trim();
 
     if (e.isEmpty || p.isEmpty) {
-      showMessage(context, 'Enter your email and password.');
+      showMessage(context, 'Enter email and password.');
       return;
     }
 
-    if (register && name.isEmpty) {
+    if (isRegister && name.isEmpty) {
       showMessage(context, 'Enter your username.');
       return;
     }
 
     if (p.length < 6) {
-      showMessage(context, 'Password must have at least 6 characters.');
+      showMessage(context, 'Password must be at least 6 characters.');
       return;
     }
 
     setState(() => loading = true);
 
     try {
-      UserCredential result;
-
-      if (register) {
-        result = await auth.createUserWithEmailAndPassword(
+      if (isRegister) {
+        final result = await auth.createUserWithEmailAndPassword(
           email: e,
           password: p,
         );
 
-        await db.collection('users').doc(result.user!.uid).set({
-          'uid': result.user!.uid,
+        final user = result.user!;
+
+        await db.collection('users').doc(user.uid).set({
+          'uid': user.uid,
           'username': name,
-          'createdAt': FieldValue.serverTimestamp(),
           'online': true,
+          'createdAt': FieldValue.serverTimestamp(),
         });
       } else {
-        result = await auth.signInWithEmailAndPassword(
+        final result = await auth.signInWithEmailAndPassword(
           email: e,
           password: p,
         );
 
-        final userRef =
-            db.collection('users').doc(result.user!.uid);
-        final oldDoc = await userRef.get();
-        final oldName = oldDoc.data()?['username'];
+        final user = result.user!;
+        final ref = db.collection('users').doc(user.uid);
+        final doc = await ref.get();
 
-        await userRef.set({
-          'uid': result.user!.uid,
-          'username': oldName is String && oldName.isNotEmpty
-              ? oldName
-              : 'User',
-          'online': true,
-          'email': FieldValue.delete(),
-        }, SetOptions(merge: true));
+        if (!doc.exists) {
+          await ref.set({
+            'uid': user.uid,
+            'username': 'User',
+            'online': true,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          await ref.set({
+            'online': true,
+          }, SetOptions(merge: true));
+        }
       }
-    } on FirebaseAuthException catch (e) {
-      showMessage(context, e.message ?? 'Authentication failed.');
-    } catch (e) {
-      showMessage(context, 'Error: $e');
+    } on FirebaseAuthException catch (error) {
+      if (mounted) {
+        showMessage(context, error.message ?? 'Login failed.');
+      }
+    } catch (error) {
+      if (mounted) {
+        showMessage(context, 'Error: $error');
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -163,11 +187,11 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await auth.sendPasswordResetEmail(email: e);
       if (mounted) {
-        showMessage(context, 'Reset email sent. Check your inbox.');
+        showMessage(context, 'Password reset email sent.');
       }
     } on FirebaseAuthException catch (error) {
       if (mounted) {
-        showMessage(context, error.message ?? 'Reset failed.');
+        showMessage(context, error.message ?? 'Could not send email.');
       }
     }
   }
@@ -185,13 +209,13 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(25),
+          padding: const EdgeInsets.all(24),
           child: Column(
             children: [
               const Icon(
                 Icons.forum_rounded,
-                size: 80,
-                color: Colors.deepPurpleAccent,
+                size: 85,
+                color: purple,
               ),
               const SizedBox(height: 15),
               const Text(
@@ -199,40 +223,40 @@ class _LoginPageState extends State<LoginPage> {
                 style: TextStyle(
                   fontSize: 38,
                   fontWeight: FontWeight.bold,
-                  letterSpacing: 5,
+                  letterSpacing: 6,
                 ),
               ),
-              const SizedBox(height: 12),
-              Text(register ? 'Create Account' : 'Welcome Back'),
+              const SizedBox(height: 8),
+              Text(isRegister ? 'Create your account' : 'Welcome back'),
               const SizedBox(height: 30),
-              if (register) ...[
+
+              if (isRegister) ...[
                 TextField(
                   controller: username,
                   decoration: const InputDecoration(
                     labelText: 'Username',
                     prefixIcon: Icon(Icons.person),
-                    border: OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 15),
               ],
+
               TextField(
                 controller: email,
                 keyboardType: TextInputType.emailAddress,
                 decoration: const InputDecoration(
-                  labelText: 'Email (private)',
+                  labelText: 'Email',
                   prefixIcon: Icon(Icons.email),
-                  border: OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 15),
+
               TextField(
                 controller: password,
                 obscureText: hidePassword,
                 decoration: InputDecoration(
                   labelText: 'Password',
                   prefixIcon: const Icon(Icons.lock),
-                  border: const OutlineInputBorder(),
                   suffixIcon: IconButton(
                     onPressed: () {
                       setState(() => hidePassword = !hidePassword);
@@ -245,7 +269,8 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 22),
+
               SizedBox(
                 width: double.infinity,
                 height: 52,
@@ -253,20 +278,22 @@ class _LoginPageState extends State<LoginPage> {
                   onPressed: loading ? null : submit,
                   child: loading
                       ? const CircularProgressIndicator()
-                      : Text(register ? 'CREATE ACCOUNT' : 'LOGIN'),
+                      : Text(isRegister ? 'CREATE ACCOUNT' : 'LOGIN'),
                 ),
               ),
-              if (!register)
+
+              if (!isRegister)
                 TextButton(
                   onPressed: resetPassword,
                   child: const Text('Forgot Password?'),
                 ),
+
               TextButton(
-                onPressed: () {
-                  setState(() => register = !register);
-                },
+                onPressed: loading
+                    ? null
+                    : () => setState(() => isRegister = !isRegister),
                 child: Text(
-                  register
+                  isRegister
                       ? 'Already have an account? Login'
                       : 'Create a new account',
                 ),
@@ -279,6 +306,8 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+// ---------------- HOME PAGE ----------------
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -290,54 +319,80 @@ class _HomePageState extends State<HomePage> {
   final search = TextEditingController();
 
   Future<void> logout() async {
-    final user = auth.currentUser!;
-    await db.collection('users').doc(user.uid).set({
-      'online': false,
-    }, SetOptions(merge: true));
-    await auth.signOut();
+    try {
+      final user = auth.currentUser;
+      if (user == null) return;
+
+      await db.collection('users').doc(user.uid).set({
+        'online': false,
+      }, SetOptions(merge: true));
+
+      await auth.signOut();
+    } catch (error) {
+      if (mounted) showMessage(context, 'Logout failed: $error');
+    }
   }
 
   Future<void> editProfile() async {
-    final user = auth.currentUser!;
+    final user = auth.currentUser;
+    if (user == null) return;
+
     final ref = db.collection('users').doc(user.uid);
     final doc = await ref.get();
+
     final controller = TextEditingController(
-      text: doc.data()?['username'] ?? '',
+      text: doc.data()?['username']?.toString() ?? '',
     );
 
-    if (!mounted) return;
+    if (!mounted) {
+      controller.dispose();
+      return;
+    }
 
     await showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Edit Username'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(
-            labelText: 'Username',
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Edit Username'),
+          content: TextField(
+            controller: controller,
+            decoration: const InputDecoration(
+              labelText: 'New username',
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = controller.text.trim();
-              if (name.isEmpty) return;
-              await ref.set({
-                'username': name,
-                'email': FieldValue.delete(),
-              }, SetOptions(merge: true));
-              if (dialogContext.mounted) {
-                Navigator.pop(dialogContext);
-              }
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final name = controller.text.trim();
+
+                if (name.isEmpty) {
+                  showMessage(context, 'Username cannot be empty.');
+                  return;
+                }
+
+                try {
+                  await ref.set({
+                    'username': name,
+                  }, SetOptions(merge: true));
+
+                  if (dialogContext.mounted) {
+                    Navigator.pop(dialogContext);
+                  }
+                } catch (error) {
+                  if (mounted) {
+                    showMessage(context, 'Update failed: $error');
+                  }
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
     );
 
     controller.dispose();
@@ -359,7 +414,7 @@ class _HomePageState extends State<HomePage> {
           'VEYLO',
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            letterSpacing: 3,
+            letterSpacing: 4,
           ),
         ),
         actions: [
@@ -378,21 +433,26 @@ class _HomePageState extends State<HomePage> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(14),
             child: TextField(
               controller: search,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: 'Search people...',
                 prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(25),
+                suffixIcon: IconButton(
+                  onPressed: () {
+                    search.clear();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.close),
                 ),
               ),
             ),
           ),
+
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: db.collection('users').snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
@@ -409,46 +469,69 @@ class _HomePageState extends State<HomePage> {
 
                 final users = snapshot.data!.docs.where((doc) {
                   if (doc.id == me.uid) return false;
-                  final data = doc.data() as Map<String, dynamic>;
-                  final name =
-                      (data['username'] ?? '').toString().toLowerCase();
+
+                  final name = (doc.data()['username'] ?? '')
+                      .toString()
+                      .toLowerCase();
+
                   return name.contains(search.text.toLowerCase());
                 }).toList();
 
                 if (users.isEmpty) {
-                  return const Center(child: Text('No users found.'));
+                  return const Center(
+                    child: Text('No users found.'),
+                  );
                 }
 
                 return ListView.builder(
                   itemCount: users.length,
                   itemBuilder: (context, index) {
-                    final data =
-                        users[index].data() as Map<String, dynamic>;
+                    final user = users[index];
+                    final data = user.data();
                     final name = (data['username'] ?? 'User').toString();
+                    final online = data['online'] == true;
 
-                    return ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: Colors.deepPurple,
-                        child: Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                        ),
+                    return Card(
+                      color: cardColor,
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
                       ),
-                      title: Text(name),
-                      subtitle: Text(
-                        data['online'] == true ? 'Online' : 'Offline',
-                      ),
-                      trailing: const Icon(Icons.chat_bubble_outline),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ChatPage(
-                              receiverId: users[index].id,
-                              receiverName: name,
-                            ),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: purple,
+                          child: Text(
+                            name.isEmpty ? '?' : name[0].toUpperCase(),
                           ),
-                        );
-                      },
+                        ),
+                        title: Text(name),
+                        subtitle: Row(
+                          children: [
+                            Icon(
+                              Icons.circle,
+                              size: 9,
+                              color: online ? Colors.green : Colors.grey,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(online ? 'Online' : 'Offline'),
+                          ],
+                        ),
+                        trailing: const Icon(
+                          Icons.chat_bubble_outline,
+                          color: purple,
+                        ),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => ChatPage(
+                                receiverId: user.id,
+                                receiverName: name,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     );
                   },
                 );
@@ -460,6 +543,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 }
+
+// ---------------- PRIVATE CHAT ----------------
 
 class ChatPage extends StatefulWidget {
   final String receiverId;
@@ -476,25 +561,72 @@ class ChatPage extends StatefulWidget {
 }
 
 class _ChatPageState extends State<ChatPage> {
-  final controller = TextEditingController();
-  bool sending = false;
+  final messageController = TextEditingController();
 
-  String get chatId {
-    final ids = [auth.currentUser!.uid, widget.receiverId]..sort();
-    return '${ids[0]}_${ids[1]}';
+  bool sending = false;
+  bool chatReady = false;
+  String? chatError;
+
+  String get myId => auth.currentUser!.uid;
+
+  List<String> get members {
+    final ids = [myId, widget.receiverId]..sort();
+    return ids;
+  }
+
+  String get chatId => '${members[0]}_${members[1]}';
+
+  @override
+  void initState() {
+    super.initState();
+    prepareChat();
+  }
+
+  Future<void> prepareChat() async {
+    try {
+      final chat = db.collection('chats').doc(chatId);
+
+      // Create the parent chat document before reading messages.
+      await chat.set({
+        'members': members,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (mounted) {
+        setState(() {
+          chatReady = true;
+          chatError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          chatError = error.toString();
+        });
+      }
+    }
   }
 
   Future<void> sendMessage() async {
-    final text = controller.text.trim();
-    if (text.isEmpty || sending) return;
+    final text = messageController.text.trim();
+
+    if (text.isEmpty || sending || !chatReady) return;
 
     setState(() => sending = true);
 
     try {
       final me = auth.currentUser!;
+      final chat = db.collection('chats').doc(chatId);
+
       final userDoc = await db.collection('users').doc(me.uid).get();
       final myName = userDoc.data()?['username'] ?? 'User';
-      final chat = db.collection('chats').doc(chatId);
+
+      // Keep the same members order for both chat users.
+      await chat.set({
+        'members': members,
+        'lastMessage': text,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
       await chat.collection('messages').add({
         'text': text,
@@ -504,118 +636,136 @@ class _ChatPageState extends State<ChatPage> {
         'createdAt': FieldValue.serverTimestamp(),
       });
 
-      await chat.set({
-        'members': [me.uid, widget.receiverId],
-        'lastMessage': text,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      controller.clear();
-    } catch (e) {
-      if (mounted) showMessage(context, 'Message failed: $e');
+      messageController.clear();
+    } catch (error) {
+      if (mounted) {
+        showMessage(context, 'Message failed: $error');
+      }
     } finally {
       if (mounted) setState(() => sending = false);
     }
   }
 
-  String timeText(dynamic timestamp) {
+  String formatTime(dynamic timestamp) {
     if (timestamp is! Timestamp) return '';
+
     final date = timestamp.toDate().toLocal();
     final hour = date.hour.toString().padLeft(2, '0');
     final minute = date.minute.toString().padLeft(2, '0');
+
     return '$hour:$minute';
   }
 
   @override
   void dispose() {
-    controller.dispose();
+    messageController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final myId = auth.currentUser!.uid;
-
     return Scaffold(
-      appBar: AppBar(title: Text(widget.receiverName)),
+      appBar: AppBar(
+        title: Row(
+          children: [
+            CircleAvatar(
+              backgroundColor: purple,
+              radius: 17,
+              child: Text(
+                widget.receiverName.isEmpty
+                    ? '?'
+                    : widget.receiverName[0].toUpperCase(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(widget.receiverName)),
+          ],
+        ),
+      ),
       body: Column(
         children: [
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: db
-                  .collection('chats')
-                  .doc(chatId)
-                  .collection('messages')
-                  .orderBy('createdAt', descending: true)
-                  .snapshots(),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Center(
-                    child: Text('Could not load messages.'),
-                  );
-                }
+            child: !chatReady
+                ? Center(
+                    child: chatError != null
+                        ? Text('Chat error: $chatError')
+                        : const CircularProgressIndicator(),
+                  )
+                : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: db
+                        .collection('chats')
+                        .doc(chatId)
+                        .collection('messages')
+                        .orderBy('createdAt', descending: true)
+                        .snapshots(),
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError) {
+                        return const Center(
+                          child: Text('Could not load messages.'),
+                        );
+                      }
 
-                if (!snapshot.hasData) {
-                  return const Center(
-                    child: CircularProgressIndicator(),
-                  );
-                }
+                      if (!snapshot.hasData) {
+                        return const Center(
+                          child: CircularProgressIndicator(),
+                        );
+                      }
 
-                final messages = snapshot.data!.docs;
+                      final messages = snapshot.data!.docs;
 
-                if (messages.isEmpty) {
-                  return const Center(
-                    child: Text('Say hello to start chatting!'),
-                  );
-                }
+                      if (messages.isEmpty) {
+                        return const Center(
+                          child: Text('Say hello to start chatting!'),
+                        );
+                      }
 
-                return ListView.builder(
-                  reverse: true,
-                  padding: const EdgeInsets.all(12),
-                  itemCount: messages.length,
-                  itemBuilder: (context, index) {
-                    final data = messages[index].data()
-                        as Map<String, dynamic>;
-                    final isMe = data['senderId'] == myId;
-
-                    return Align(
-                      alignment: isMe
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 290),
-                        margin: const EdgeInsets.symmetric(vertical: 5),
+                      return ListView.builder(
+                        reverse: true,
                         padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isMe
-                              ? Colors.deepPurple
-                              : const Color(0xFF292938),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              (data['text'] ?? '').toString(),
-                              style: const TextStyle(fontSize: 16),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              timeText(data['createdAt']),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Colors.white70,
+                        itemCount: messages.length,
+                        itemBuilder: (context, index) {
+                          final data = messages[index].data();
+                          final isMe = data['senderId'] == myId;
+
+                          return Align(
+                            alignment: isMe
+                                ? Alignment.centerRight
+                                : Alignment.centerLeft,
+                            child: Container(
+                              constraints: const BoxConstraints(
+                                maxWidth: 290,
+                              ),
+                              margin: const EdgeInsets.symmetric(vertical: 5),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: isMe ? purple : cardColor,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    (data['text'] ?? '').toString(),
+                                    style: const TextStyle(fontSize: 16),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    formatTime(data['createdAt']),
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                );
-              },
-            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
           ),
+
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(10),
@@ -623,9 +773,10 @@ class _ChatPageState extends State<ChatPage> {
                 children: [
                   Expanded(
                     child: TextField(
-                      controller: controller,
+                      controller: messageController,
                       minLines: 1,
                       maxLines: 4,
+                      textCapitalization: TextCapitalization.sentences,
                       decoration: InputDecoration(
                         hintText: 'Write a message...',
                         border: OutlineInputBorder(
@@ -637,9 +788,9 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                   const SizedBox(width: 8),
                   CircleAvatar(
-                    backgroundColor: Colors.deepPurpleAccent,
+                    backgroundColor: purple,
                     child: IconButton(
-                      onPressed: sending ? null : sendMessage,
+                      onPressed: sending || !chatReady ? null : sendMessage,
                       icon: const Icon(Icons.send),
                     ),
                   ),
