@@ -163,3 +163,5 @@ jobs:
           name: Veylo-Android
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+# Trigger build for the latest Veylo fixes
