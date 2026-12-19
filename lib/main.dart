@@ -341,7 +341,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _showIncomingCall(
-      QueryDocumentSnapshot<Map<String, dynamic>> callDoc) async {
+      DocumentSnapshot<Map<String, dynamic>> callDoc) async {
     if (!mounted) return;
     final data = callDoc.data();
     final callerName = (data['callerName'] ?? 'User').toString();
