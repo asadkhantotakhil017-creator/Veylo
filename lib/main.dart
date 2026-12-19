@@ -385,12 +385,15 @@ class _HomePageState extends State<HomePage> {
   Future<void> logout() async {
     try {
       final user = auth.currentUser;
-      if (user == null) return;
-
-      await db.collection('users').doc(user.uid).set({
-        'online': false,
-      }, SetOptions(merge: true));
-
+      if (user != null) {
+        try {
+          await db.collection('users').doc(user.uid).set({
+            'online': false,
+          }, SetOptions(merge: true));
+        } catch (_) {
+          // Sign out must still work if the offline-status update fails.
+        }
+      }
       await auth.signOut();
     } catch (error) {
       if (mounted) showMessage(context, 'Logout failed: $error');
