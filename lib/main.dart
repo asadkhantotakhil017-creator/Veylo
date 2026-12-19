@@ -343,7 +343,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _showIncomingCall(
       DocumentSnapshot<Map<String, dynamic>> callDoc) async {
     if (!mounted) return;
-    final data = callDoc.data();
+    final data = callDoc.data() ?? <String, dynamic>{};
     final callerName = (data['callerName'] ?? 'User').toString();
     final video = data['video'] == true;
     final accepted = await showDialog<bool>(
