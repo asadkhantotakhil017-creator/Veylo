@@ -319,6 +319,68 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final search = TextEditingController();
+  StreamSubscription? incomingCallsSubscription;
+  final Set<String> shownIncomingCalls = {};
+
+  @override
+  void initState() {
+    super.initState();
+    final myId = auth.currentUser!.uid;
+    incomingCallsSubscription = db.collection('calls')
+        .where('calleeId', isEqualTo: myId)
+        .where('status', isEqualTo: 'ringing')
+        .snapshots()
+        .listen((snapshot) {
+      for (final change in snapshot.docChanges) {
+        if (change.type == DocumentChangeType.added &&
+            shownIncomingCalls.add(change.doc.id)) {
+          _showIncomingCall(change.doc);
+        }
+      }
+    });
+  }
+
+  Future<void> _showIncomingCall(
+      QueryDocumentSnapshot<Map<String, dynamic>> callDoc) async {
+    if (!mounted) return;
+    final data = callDoc.data();
+    final callerName = (data['callerName'] ?? 'User').toString();
+    final video = data['video'] == true;
+    final accepted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(video ? 'Incoming video call' : 'Incoming voice call'),
+        content: Text('$callerName is calling you.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Reject'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Accept'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (accepted == true) {
+      Navigator.push(context, MaterialPageRoute(
+        builder: (_) => CallPage(
+          peerId: (data['callerId'] ?? '').toString(),
+          peerName: callerName,
+          video: video,
+          incomingCallId: callDoc.id,
+        ),
+      ));
+    } else {
+      await callDoc.reference.set({
+        'status': 'rejected',
+        'endedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    }
+  }
 
   Future<void> logout() async {
     try {
@@ -402,6 +464,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    incomingCallsSubscription?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -1115,77 +1178,18 @@ class _GroupChatPageState extends State<GroupChatPage> {
                                   fontSize: 12,
                                 ),
                               ),
-                            Text((data['text'] ?? '').toString()),
-                            const SizedBox(height: 4),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Text(
-                                groupTime(data['createdAt']),
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: messageController,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: const InputDecoration(
-                        hintText: 'Write a group message...',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(25)),
-                        ),
-                      ),
-                      onSubmitted: (_) => sendGroupMessage(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  CircleAvatar(
-                    backgroundColor: purple,
-                    child: IconButton(
-                      onPressed: sending ? null : sendGroupMessage,
-                      icon: const Icon(Icons.send),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-
-// ---------------- WEBRTC CALLING ----------------
-
-class CallPage extends StatefulWidget {
+                       class CallPage extends StatefulWidget {
   final String peerId;
   final String peerName;
   final bool video;
+  final String? incomingCallId;
 
   const CallPage({
     super.key,
     required this.peerId,
     required this.peerName,
     required this.video,
+    this.incomingCallId,
   });
 
   @override
@@ -1204,28 +1208,32 @@ class _CallPageState extends State<CallPage> {
   bool muted = false;
   bool cameraOff = false;
   bool ending = false;
+  bool remoteDescriptionSet = false;
   StreamSubscription? callSubscription;
   StreamSubscription? candidateSubscription;
+  final List<RTCIceCandidate> pendingCandidates = [];
+
+  bool get isIncoming => widget.incomingCallId != null;
 
   @override
   void initState() {
     super.initState();
-    startCall();
+    callId = widget.incomingCallId;
+    _startCall();
   }
 
-  Future<void> startCall() async {
+  Future<void> _startCall() async {
     try {
       await localRenderer.initialize();
       await remoteRenderer.initialize();
 
-      final configuration = {
+      final config = {
         'iceServers': [
           {'urls': 'stun:stun.l.google.com:19302'},
           {'urls': 'stun:stun1.l.google.com:19302'},
         ],
       };
-
-      peer = await createPeerConnection(configuration);
+      peer = await createPeerConnection(config);
       localStream = await navigator.mediaDevices.getUserMedia({
         'audio': true,
         'video': widget.video
@@ -1236,7 +1244,6 @@ class _CallPageState extends State<CallPage> {
               }
             : false,
       });
-
       localRenderer.srcObject = localStream;
       for (final track in localStream!.getTracks()) {
         await peer!.addTrack(track, localStream!);
@@ -1249,108 +1256,155 @@ class _CallPageState extends State<CallPage> {
           if (mounted) setState(() => status = 'Connected');
         }
       };
-
       peer!.onConnectionState = (state) {
         if (!mounted) return;
         setState(() {
-          connected = state == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+          connected = state ==
+              RTCPeerConnectionState.RTCPeerConnectionStateConnected;
           if (connected) status = 'Connected';
-          if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-            status = 'Connection failed';
+          if (state ==
+              RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+            status = 'Connection failed. Check your network.';
           }
-          if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+          if (state ==
+              RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
             status = 'Reconnecting...';
           }
         });
       };
 
-      final call = db.collection('calls').doc();
+      final call = isIncoming
+          ? db.collection('calls').doc(callId)
+          : db.collection('calls').doc();
       callId = call.id;
-      await call.set({
-        'callerId': auth.currentUser!.uid,
-        'calleeId': widget.peerId,
-        'callerName': (await db.collection('users').doc(auth.currentUser!.uid).get())
-            .data()?['username'] ?? 'User',
-        'video': widget.video,
-        'status': 'ringing',
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+
+      if (isIncoming) {
+        final snap = await call.get();
+        final data = snap.data();
+        if (data == null || data['offer'] == null) {
+          throw Exception('The caller offer was not found.');
+        }
+        await peer!.setRemoteDescription(RTCSessionDescription(
+          data['offer']['sdp'],
+          data['offer']['type'],
+        ));
+        remoteDescriptionSet = true;
+        await _applyPendingCandidates();
+      } else {
+        final me = auth.currentUser!;
+        final meDoc = await db.collection('users').doc(me.uid).get();
+        await call.set({
+          'callerId': me.uid,
+          'calleeId': widget.peerId,
+          'callerName': meDoc.data()?['username'] ?? 'User',
+          'video': widget.video,
+          'status': 'ringing',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
 
       peer!.onIceCandidate = (candidate) {
-        if (candidate.candidate == null) return;
-        call.collection('callerCandidates').add({
+        if (candidate.candidate == null || callId == null) return;
+        final collection = isIncoming
+            ? 'calleeCandidates'
+            : 'callerCandidates';
+        db.collection('calls').doc(callId)
+            .collection(collection).add({
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
           'sdpMLineIndex': candidate.sdpMLineIndex,
         });
       };
 
-      final offer = await peer!.createOffer();
-      await peer!.setLocalDescription(offer);
-      await call.update({
-        'offer': {'type': offer.type, 'sdp': offer.sdp},
-      });
-
-      callSubscription = call.snapshots().listen((snapshot) async {
-        final data = snapshot.data();
-        if (data == null) return;
-        if (data['status'] == 'rejected') {
-          if (mounted) setState(() => status = 'Call declined');
-          await endCall(delete: false);
-          return;
-        }
-        if (data['status'] == 'ended') {
-          if (mounted) setState(() => status = 'Call ended');
-          await endCall(delete: false);
-          return;
-        }
-        final answer = data['answer'];
-        if (answer != null && peer != null) {
-          final current = await peer!.getRemoteDescription();
-          if (current == null) {
-            await peer!.setRemoteDescription(
-              RTCSessionDescription(answer['sdp'], answer['type']),
-            );
-            if (mounted) setState(() => status = 'Answer received');
-          }
-        }
-      });
-
-      candidateSubscription = call
-          .collection('calleeCandidates')
-          .snapshots()
-          .listen((snapshot) {
+      final remoteCandidates = isIncoming
+          ? 'callerCandidates'
+          : 'calleeCandidates';
+      candidateSubscription = call.collection(remoteCandidates)
+          .snapshots().listen((snapshot) {
         for (final change in snapshot.docChanges) {
           if (change.type == DocumentChangeType.added) {
             final data = change.doc.data();
             if (data != null) {
-              peer?.addCandidate(RTCIceCandidate(
+              final candidate = RTCIceCandidate(
                 data['candidate'],
                 data['sdpMid'],
                 data['sdpMLineIndex'],
-              ));
+              );
+              if (remoteDescriptionSet) {
+                peer?.addCandidate(candidate);
+              } else {
+                pendingCandidates.add(candidate);
+              }
             }
           }
         }
       });
 
-      if (mounted) setState(() => status = 'Ringing...');
+      callSubscription = call.snapshots().listen((snapshot) async {
+        final data = snapshot.data();
+        if (data == null || !mounted) return;
+        if (data['status'] == 'rejected' || data['status'] == 'ended') {
+          setState(() => status =
+              data['status'] == 'rejected' ? 'Call declined' : 'Call ended');
+          await endCall(updateStatus: false);
+          return;
+        }
+        if (!isIncoming && data['answer'] != null &&
+            !remoteDescriptionSet && peer != null) {
+          final answer = data['answer'];
+          await peer!.setRemoteDescription(RTCSessionDescription(
+            answer['sdp'], answer['type'],
+          ));
+          remoteDescriptionSet = true;
+          await _applyPendingCandidates();
+          if (mounted) setState(() => status = 'Connecting...');
+        }
+      });
+
+      if (isIncoming) {
+        final answer = await peer!.createAnswer();
+        await peer!.setLocalDescription(answer);
+        await call.update({
+          'answer': {'type': answer.type, 'sdp': answer.sdp},
+          'status': 'accepted',
+          'acceptedAt': FieldValue.serverTimestamp(),
+        });
+        if (mounted) setState(() => status = 'Connecting...');
+      } else {
+        final offer = await peer!.createOffer();
+        await peer!.setLocalDescription(offer);
+        await call.update({
+          'offer': {'type': offer.type, 'sdp': offer.sdp},
+        });
+        if (mounted) setState(() => status = 'Ringing...');
+      }
     } catch (error) {
       if (mounted) setState(() => status = 'Call error: $error');
     }
   }
 
-  Future<void> endCall({bool delete = true}) async {
+  Future<void> _applyPendingCandidates() async {
+    final queued = List<RTCIceCandidate>.from(pendingCandidates);
+    pendingCandidates.clear();
+    for (final candidate in queued) {
+      await peer?.addCandidate(candidate);
+    }
+  }
+
+  Future<void> endCall({bool updateStatus = true}) async {
     if (ending) return;
     ending = true;
     try {
       await callSubscription?.cancel();
       await candidateSubscription?.cancel();
-      if (delete && callId != null) {
+      if (updateStatus && callId != null) {
         await db.collection('calls').doc(callId).set({
           'status': 'ended',
           'endedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
+      }
+      for (final track in localStream?.getTracks() ?? <MediaStreamTrack>[]) {
+        await track.stop();
       }
       await localStream?.dispose();
       await remoteStream?.dispose();
@@ -1365,6 +1419,9 @@ class _CallPageState extends State<CallPage> {
   void dispose() {
     callSubscription?.cancel();
     candidateSubscription?.cancel();
+    for (final track in localStream?.getTracks() ?? <MediaStreamTrack>[]) {
+      track.stop();
+    }
     localStream?.dispose();
     remoteStream?.dispose();
     peer?.close();
@@ -1430,7 +1487,8 @@ class _CallPageState extends State<CallPage> {
                             child: Icon(Icons.person, size: 52),
                           ),
                           const SizedBox(height: 18),
-                          Text(widget.peerName, style: const TextStyle(fontSize: 22)),
+                          Text(widget.peerName,
+                              style: const TextStyle(fontSize: 22)),
                           const SizedBox(height: 8),
                           Text(status),
                         ],
@@ -1445,7 +1503,8 @@ class _CallPageState extends State<CallPage> {
                   IconButton.filled(
                     onPressed: () {
                       muted = !muted;
-                      for (final track in localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+                      for (final track in localStream?.getAudioTracks() ??
+                          <MediaStreamTrack>[]) {
                         track.enabled = !muted;
                       }
                       setState(() {});
@@ -1457,16 +1516,20 @@ class _CallPageState extends State<CallPage> {
                     IconButton.filled(
                       onPressed: () {
                         cameraOff = !cameraOff;
-                        for (final track in localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
+                        for (final track in localStream?.getVideoTracks() ??
+                            <MediaStreamTrack>[]) {
                           track.enabled = !cameraOff;
                         }
                         setState(() {});
                       },
-                      icon: Icon(cameraOff ? Icons.videocam_off : Icons.videocam),
+                      icon: Icon(cameraOff
+                          ? Icons.videocam_off
+                          : Icons.videocam),
                     ),
                   const SizedBox(width: 24),
                   IconButton.filled(
-                    style: IconButton.styleFrom(backgroundColor: Colors.red),
+                    style: IconButton.styleFrom(
+                        backgroundColor: Colors.red),
                     onPressed: () => endCall(),
                     icon: const Icon(Icons.call_end),
                   ),
