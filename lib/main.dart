@@ -1131,9 +1131,7 @@ class _GroupChatPageState extends State<GroupChatPage> {
         children: [
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: db
-                  .collection('chats')
-                  .doc(widget.chatId)
+              stream: db.collection('chats').doc(widget.chatId)
                   .collection('messages')
                   .orderBy('createdAt', descending: true)
                   .snapshots(),
@@ -1170,14 +1168,56 @@ class _GroupChatPageState extends State<GroupChatPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (!isMe)
-                              Text(
-                                sender,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                ),
-                              ),
+                              Text(sender, style: const TextStyle(
+                                color: Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              )),
+                            Text((data['text'] ?? '').toString()),
+                            const SizedBox(height: 4),
+                            Text(
+                              groupTime(data['createdAt']),
+                              style: const TextStyle(fontSize: 10, color: Colors.white60),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: messageController,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => sendGroupMessage(),
+                      decoration: const InputDecoration(
+                        hintText: 'Write a group message...',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: sending ? null : sendGroupMessage,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
                        class CallPage extends StatefulWidget {
   final String peerId;
   final String peerName;
