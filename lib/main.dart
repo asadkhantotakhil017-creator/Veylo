@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 final auth = FirebaseAuth.instance;
 final db = FirebaseFirestore.instance;
@@ -676,6 +677,36 @@ class _ChatPageState extends State<ChatPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        actions: [
+          IconButton(
+            tooltip: 'Voice call',
+            icon: const Icon(Icons.call),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => CallPage(
+                  peerId: widget.receiverId,
+                  peerName: widget.receiverName,
+                  video: false,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Video call',
+            icon: const Icon(Icons.videocam),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => CallPage(
+                  peerId: widget.receiverId,
+                  peerName: widget.receiverName,
+                  video: true,
+                ),
+              ),
+            ),
+          ),
+        ],
         title: Row(
           children: [
             CircleAvatar(
@@ -1136,6 +1167,313 @@ class _GroupChatPageState extends State<GroupChatPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+// ---------------- WEBRTC CALLING ----------------
+
+class CallPage extends StatefulWidget {
+  final String peerId;
+  final String peerName;
+  final bool video;
+
+  const CallPage({
+    super.key,
+    required this.peerId,
+    required this.peerName,
+    required this.video,
+  });
+
+  @override
+  State<CallPage> createState() => _CallPageState();
+}
+
+class _CallPageState extends State<CallPage> {
+  RTCPeerConnection? peer;
+  MediaStream? localStream;
+  MediaStream? remoteStream;
+  final RTCVideoRenderer localRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  String? callId;
+  String status = 'Connecting...';
+  bool connected = false;
+  bool muted = false;
+  bool cameraOff = false;
+  bool ending = false;
+  StreamSubscription? callSubscription;
+  StreamSubscription? candidateSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    startCall();
+  }
+
+  Future<void> startCall() async {
+    try {
+      await localRenderer.initialize();
+      await remoteRenderer.initialize();
+
+      final configuration = {
+        'iceServers': [
+          {'urls': 'stun:stun.l.google.com:19302'},
+          {'urls': 'stun:stun1.l.google.com:19302'},
+        ],
+      };
+
+      peer = await createPeerConnection(configuration);
+      localStream = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': widget.video
+            ? {
+                'facingMode': 'user',
+                'width': {'ideal': 640},
+                'height': {'ideal': 480},
+              }
+            : false,
+      });
+
+      localRenderer.srcObject = localStream;
+      for (final track in localStream!.getTracks()) {
+        await peer!.addTrack(track, localStream!);
+      }
+
+      peer!.onTrack = (event) {
+        if (event.streams.isNotEmpty) {
+          remoteStream = event.streams.first;
+          remoteRenderer.srcObject = remoteStream;
+          if (mounted) setState(() => status = 'Connected');
+        }
+      };
+
+      peer!.onConnectionState = (state) {
+        if (!mounted) return;
+        setState(() {
+          connected = state == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+          if (connected) status = 'Connected';
+          if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+            status = 'Connection failed';
+          }
+          if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+            status = 'Reconnecting...';
+          }
+        });
+      };
+
+      final call = db.collection('calls').doc();
+      callId = call.id;
+      await call.set({
+        'callerId': auth.currentUser!.uid,
+        'calleeId': widget.peerId,
+        'callerName': (await db.collection('users').doc(auth.currentUser!.uid).get())
+            .data()?['username'] ?? 'User',
+        'video': widget.video,
+        'status': 'ringing',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      peer!.onIceCandidate = (candidate) {
+        if (candidate.candidate == null) return;
+        call.collection('callerCandidates').add({
+          'candidate': candidate.candidate,
+          'sdpMid': candidate.sdpMid,
+          'sdpMLineIndex': candidate.sdpMLineIndex,
+        });
+      };
+
+      final offer = await peer!.createOffer();
+      await peer!.setLocalDescription(offer);
+      await call.update({
+        'offer': {'type': offer.type, 'sdp': offer.sdp},
+      });
+
+      callSubscription = call.snapshots().listen((snapshot) async {
+        final data = snapshot.data();
+        if (data == null) return;
+        if (data['status'] == 'rejected') {
+          if (mounted) setState(() => status = 'Call declined');
+          await endCall(delete: false);
+          return;
+        }
+        if (data['status'] == 'ended') {
+          if (mounted) setState(() => status = 'Call ended');
+          await endCall(delete: false);
+          return;
+        }
+        final answer = data['answer'];
+        if (answer != null && peer != null) {
+          final current = await peer!.getRemoteDescription();
+          if (current == null) {
+            await peer!.setRemoteDescription(
+              RTCSessionDescription(answer['sdp'], answer['type']),
+            );
+            if (mounted) setState(() => status = 'Answer received');
+          }
+        }
+      });
+
+      candidateSubscription = call
+          .collection('calleeCandidates')
+          .snapshots()
+          .listen((snapshot) {
+        for (final change in snapshot.docChanges) {
+          if (change.type == DocumentChangeType.added) {
+            final data = change.doc.data();
+            if (data != null) {
+              peer?.addCandidate(RTCIceCandidate(
+                data['candidate'],
+                data['sdpMid'],
+                data['sdpMLineIndex'],
+              ));
+            }
+          }
+        }
+      });
+
+      if (mounted) setState(() => status = 'Ringing...');
+    } catch (error) {
+      if (mounted) setState(() => status = 'Call error: $error');
+    }
+  }
+
+  Future<void> endCall({bool delete = true}) async {
+    if (ending) return;
+    ending = true;
+    try {
+      await callSubscription?.cancel();
+      await candidateSubscription?.cancel();
+      if (delete && callId != null) {
+        await db.collection('calls').doc(callId).set({
+          'status': 'ended',
+          'endedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+      await localStream?.dispose();
+      await remoteStream?.dispose();
+      await peer?.close();
+      await localRenderer.dispose();
+      await remoteRenderer.dispose();
+    } catch (_) {}
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  void dispose() {
+    callSubscription?.cancel();
+    candidateSubscription?.cancel();
+    localStream?.dispose();
+    remoteStream?.dispose();
+    peer?.close();
+    localRenderer.dispose();
+    remoteRenderer.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: Text(widget.video ? 'Video call' : 'Voice call'),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: widget.video
+                  ? Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RTCVideoView(
+                          remoteRenderer,
+                          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                        ),
+                        Positioned(
+                          right: 14,
+                          top: 14,
+                          width: 112,
+                          height: 158,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: RTCVideoView(
+                              localRenderer,
+                              mirror: true,
+                              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                            ),
+                          ),
+                        ),
+                        if (!connected)
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.account_circle, size: 80),
+                                const SizedBox(height: 12),
+                                Text(widget.peerName),
+                                const SizedBox(height: 8),
+                                Text(status),
+                              ],
+                            ),
+                          ),
+                      ],
+                    )
+                  : Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CircleAvatar(
+                            radius: 48,
+                            child: Icon(Icons.person, size: 52),
+                          ),
+                          const SizedBox(height: 18),
+                          Text(widget.peerName, style: const TextStyle(fontSize: 22)),
+                          const SizedBox(height: 8),
+                          Text(status),
+                        ],
+                      ),
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 28, top: 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton.filled(
+                    onPressed: () {
+                      muted = !muted;
+                      for (final track in localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+                        track.enabled = !muted;
+                      }
+                      setState(() {});
+                    },
+                    icon: Icon(muted ? Icons.mic_off : Icons.mic),
+                  ),
+                  const SizedBox(width: 24),
+                  if (widget.video)
+                    IconButton.filled(
+                      onPressed: () {
+                        cameraOff = !cameraOff;
+                        for (final track in localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
+                          track.enabled = !cameraOff;
+                        }
+                        setState(() {});
+                      },
+                      icon: Icon(cameraOff ? Icons.videocam_off : Icons.videocam),
+                    ),
+                  const SizedBox(width: 24),
+                  IconButton.filled(
+                    style: IconButton.styleFrom(backgroundColor: Colors.red),
+                    onPressed: () => endCall(),
+                    icon: const Icon(Icons.call_end),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
