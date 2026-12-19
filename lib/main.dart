@@ -419,6 +419,16 @@ class _HomePageState extends State<HomePage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Create group',
+            icon: const Icon(Icons.group_add_outlined),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const CreateGroupPage()),
+              );
+            },
+          ),
+          IconButton(
             onPressed: editProfile,
             icon: const Icon(Icons.person_outline),
             tooltip: 'Edit profile',
@@ -791,6 +801,333 @@ class _ChatPageState extends State<ChatPage> {
                     backgroundColor: purple,
                     child: IconButton(
                       onPressed: sending || !chatReady ? null : sendMessage,
+                      icon: const Icon(Icons.send),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+// ---------------- GROUP CHATS ----------------
+
+class CreateGroupPage extends StatefulWidget {
+  const CreateGroupPage({super.key});
+
+  @override
+  State<CreateGroupPage> createState() => _CreateGroupPageState();
+}
+
+class _CreateGroupPageState extends State<CreateGroupPage> {
+  final groupName = TextEditingController();
+  final Set<String> selectedUsers = {};
+  bool creating = false;
+
+  Future<void> createGroup() async {
+    final name = groupName.text.trim();
+    final me = auth.currentUser;
+    if (me == null || name.isEmpty || selectedUsers.isEmpty || creating) {
+      showMessage(context, 'Enter a group name and select at least one person.');
+      return;
+    }
+
+    setState(() => creating = true);
+    try {
+      final members = <String>{me.uid, ...selectedUsers}.toList()..sort();
+      final ref = await db.collection('chats').add({
+        'isGroup': true,
+        'groupName': name,
+        'members': members,
+        'createdBy': me.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => GroupChatPage(chatId: ref.id, groupName: name),
+        ),
+      );
+    } catch (error) {
+      if (mounted) showMessage(context, 'Could not create group: $error');
+    } finally {
+      if (mounted) setState(() => creating = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    groupName.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = auth.currentUser;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Create group')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: TextField(
+              controller: groupName,
+              decoration: const InputDecoration(
+                labelText: 'Group name',
+                prefixIcon: Icon(Icons.groups_outlined),
+              ),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Choose people'),
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: db.collection('users').snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(child: Text('Could not load users.'));
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final users = snapshot.data!.docs
+                    .where((doc) => doc.id != me?.uid)
+                    .toList();
+                if (users.isEmpty) {
+                  return const Center(child: Text('No other users yet.'));
+                }
+                return ListView.builder(
+                  itemCount: users.length,
+                  itemBuilder: (context, index) {
+                    final user = users[index];
+                    final name = (user.data()['username'] ?? 'User').toString();
+                    return CheckboxListTile(
+                      value: selectedUsers.contains(user.id),
+                      activeColor: purple,
+                      secondary: CircleAvatar(
+                        backgroundColor: purple,
+                        child: Text(name.isEmpty ? '?' : name[0].toUpperCase()),
+                      ),
+                      title: Text(name),
+                      onChanged: (checked) {
+                        setState(() {
+                          if (checked == true) {
+                            selectedUsers.add(user.id);
+                          } else {
+                            selectedUsers.remove(user.id);
+                          }
+                        });
+                      },
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton.icon(
+                  onPressed: creating ? null : createGroup,
+                  icon: const Icon(Icons.group_add),
+                  label: Text(creating ? 'Creating...' : 'Create group'),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class GroupChatPage extends StatefulWidget {
+  final String chatId;
+  final String groupName;
+
+  const GroupChatPage({
+    super.key,
+    required this.chatId,
+    required this.groupName,
+  });
+
+  @override
+  State<GroupChatPage> createState() => _GroupChatPageState();
+}
+
+class _GroupChatPageState extends State<GroupChatPage> {
+  final messageController = TextEditingController();
+  bool sending = false;
+
+  Future<void> sendGroupMessage() async {
+    final text = messageController.text.trim();
+    final me = auth.currentUser;
+    if (text.isEmpty || me == null || sending) return;
+
+    setState(() => sending = true);
+    try {
+      final userDoc = await db.collection('users').doc(me.uid).get();
+      final senderName = (userDoc.data()?['username'] ?? 'User').toString();
+      final chat = db.collection('chats').doc(widget.chatId);
+
+      await chat.collection('messages').add({
+        'text': text,
+        'senderId': me.uid,
+        'senderName': senderName,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await chat.set({
+        'lastMessage': text,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      messageController.clear();
+    } catch (error) {
+      if (mounted) showMessage(context, 'Message failed: $error');
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  String groupTime(dynamic timestamp) {
+    if (timestamp is! Timestamp) return '';
+    final date = timestamp.toDate().toLocal();
+    return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void dispose() {
+    messageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final myId = auth.currentUser?.uid;
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          children: [
+            const CircleAvatar(
+              backgroundColor: purple,
+              child: Icon(Icons.groups),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(widget.groupName)),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: db
+                  .collection('chats')
+                  .doc(widget.chatId)
+                  .collection('messages')
+                  .orderBy('createdAt', descending: true)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(child: Text('Could not load messages.'));
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final messages = snapshot.data!.docs;
+                if (messages.isEmpty) {
+                  return const Center(child: Text('Start the group conversation.'));
+                }
+                return ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final data = messages[index].data();
+                    final isMe = data['senderId'] == myId;
+                    final sender = (data['senderName'] ?? 'User').toString();
+                    return Align(
+                      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 300),
+                        margin: const EdgeInsets.symmetric(vertical: 5),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: isMe ? purple : cardColor,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!isMe)
+                              Text(
+                                sender,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            Text((data['text'] ?? '').toString()),
+                            const SizedBox(height: 4),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                groupTime(data['createdAt']),
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: messageController,
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a group message...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(25)),
+                        ),
+                      ),
+                      onSubmitted: (_) => sendGroupMessage(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CircleAvatar(
+                    backgroundColor: purple,
+                    child: IconButton(
+                      onPressed: sending ? null : sendGroupMessage,
                       icon: const Icon(Icons.send),
                     ),
                   ),
