@@ -317,7 +317,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final search = TextEditingController();
   StreamSubscription? incomingCallsSubscription;
   final Set<String> shownIncomingCalls = {};
@@ -325,6 +325,8 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _setOnline(true);
     final myId = auth.currentUser!.uid;
     incomingCallsSubscription = db.collection('calls')
         .where('calleeId', isEqualTo: myId)
@@ -338,6 +340,28 @@ class _HomePageState extends State<HomePage> {
         }
       }
     });
+  }
+
+  Future<void> _setOnline(bool value) async {
+    final user = auth.currentUser;
+    if (user == null) return;
+    try {
+      await db.collection('users').doc(user.uid).set({
+        'online': value,
+        'lastSeen': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true)).timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _setOnline(true);
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _setOnline(false);
+    }
   }
 
   Future<void> _showIncomingCall(
@@ -467,6 +491,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     incomingCallsSubscription?.cancel();
     search.dispose();
     super.dispose();
@@ -495,6 +520,14 @@ class _HomePageState extends State<HomePage> {
                 MaterialPageRoute(builder: (_) => const CreateGroupPage()),
               );
             },
+          ),
+          IconButton(
+            tooltip: 'Phone number verification',
+            icon: const Icon(Icons.phone_android),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const PhoneNumberPage()),
+            ),
           ),
           IconButton(
             onPressed: editProfile,
@@ -616,6 +649,181 @@ class _HomePageState extends State<HomePage> {
               },
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+
+// ---------------- VERIFIED PHONE NUMBER ----------------
+
+class PhoneNumberPage extends StatefulWidget {
+  const PhoneNumberPage({super.key});
+
+  @override
+  State<PhoneNumberPage> createState() => _PhoneNumberPageState();
+}
+
+class _PhoneNumberPageState extends State<PhoneNumberPage> {
+  final phoneController = TextEditingController();
+  final codeController = TextEditingController();
+  String? verificationId;
+  bool sending = false;
+  bool linking = false;
+  String message = 'Enter your number with country code, for example +93...';
+
+  Future<void> sendCode() async {
+    final phone = phoneController.text.trim();
+    if (!phone.startsWith('+') || phone.length < 8) {
+      showMessage(context, 'Use international format, for example +937...');
+      return;
+    }
+    setState(() {
+      sending = true;
+      message = 'Sending verification code...';
+    });
+    try {
+      await auth.verifyPhoneNumber(
+        phoneNumber: phone,
+        timeout: const Duration(seconds: 60),
+        verificationCompleted: (credential) async {
+          await _linkPhone(credential);
+        },
+        verificationFailed: (error) {
+          if (mounted) {
+            setState(() {
+              sending = false;
+              message = error.message ?? 'Phone verification failed.';
+            });
+          }
+        },
+        codeSent: (id, token) {
+          if (!mounted) return;
+          setState(() {
+            verificationId = id;
+            sending = false;
+            message = 'SMS code sent. Enter the 6-digit code.';
+          });
+        },
+        codeAutoRetrievalTimeout: (id) {
+          verificationId = id;
+        },
+      );
+    } catch (error) {
+      if (mounted) setState(() {
+        sending = false;
+        message = 'Could not send code: $error';
+      });
+    }
+  }
+
+  Future<void> confirmCode() async {
+    final id = verificationId;
+    final code = codeController.text.trim();
+    if (id == null || code.length < 6) {
+      showMessage(context, 'Enter the SMS verification code.');
+      return;
+    }
+    final credential = PhoneAuthProvider.credential(
+      verificationId: id,
+      smsCode: code,
+    );
+    await _linkPhone(credential);
+  }
+
+  Future<void> _linkPhone(PhoneAuthCredential credential) async {
+    if (linking) return;
+    setState(() => linking = true);
+    try {
+      final user = auth.currentUser;
+      if (user == null) throw Exception('Please sign in again.');
+      final result = await user.linkWithCredential(credential);
+      final phone = result.user?.phoneNumber;
+      if (phone == null) throw Exception('Verified number was not returned.');
+      await db.collection('privateUsers').doc(user.uid).set({
+        'phoneNumber': phone,
+        'phoneVerified': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      if (mounted) {
+        setState(() {
+          message = 'Your phone number has been verified successfully.';
+          verificationId = null;
+          codeController.clear();
+        });
+        showMessage(context, 'Phone number verified.');
+      }
+    } on FirebaseAuthException catch (error) {
+      if (mounted) setState(() {
+        message = error.message ?? 'Could not link this phone number.';
+      });
+    } catch (error) {
+      if (mounted) setState(() => message = '$error');
+    } finally {
+      if (mounted) setState(() => linking = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    phoneController.dispose();
+    codeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Verify phone number')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Icon(Icons.verified_user_outlined, size: 64, color: purple),
+          const SizedBox(height: 18),
+          const Text(
+            'Link a verified mobile number to your VEYLO account. '
+            'Your number is stored privately and is not shown in public profiles.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            controller: phoneController,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Phone number (+country code)',
+              prefixIcon: Icon(Icons.phone),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 50,
+            child: ElevatedButton(
+              onPressed: sending || linking ? null : sendCode,
+              child: Text(sending ? 'Sending...' : 'Send SMS code'),
+            ),
+          ),
+          if (verificationId != null) ...[
+            const SizedBox(height: 18),
+            TextField(
+              controller: codeController,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(
+                labelText: '6-digit SMS code',
+                prefixIcon: Icon(Icons.sms_outlined),
+              ),
+            ),
+            SizedBox(
+              height: 50,
+              child: ElevatedButton(
+                onPressed: linking ? null : confirmCode,
+                child: Text(linking ? 'Verifying...' : 'Verify number'),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          Text(message, textAlign: TextAlign.center),
         ],
       ),
     );
@@ -1270,12 +1478,23 @@ class _CallPageState extends State<CallPage> {
       await localRenderer.initialize();
       await remoteRenderer.initialize();
 
-      final config = {
-        'iceServers': [
-          {'urls': 'stun:stun.l.google.com:19302'},
-          {'urls': 'stun:stun1.l.google.com:19302'},
-        ],
-      };
+      final iceServers = <Map<String, dynamic>>[
+        {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
+      ];
+      const turnUrl = String.fromEnvironment('TURN_URL');
+      const turnUsername = String.fromEnvironment('TURN_USERNAME');
+      const turnCredential = String.fromEnvironment('TURN_CREDENTIAL');
+      if (turnUrl.isNotEmpty &&
+          turnUsername.isNotEmpty &&
+          turnCredential.isNotEmpty) {
+        iceServers.add({
+          'urls': turnUrl,
+          'username': turnUsername,
+          'credential': turnCredential,
+        });
+      }
+      final config = {'iceServers': iceServers};
       peer = await createPeerConnection(config);
       localStream = await navigator.mediaDevices.getUserMedia({
         'audio': true,
