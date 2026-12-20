@@ -389,7 +389,7 @@ class _HomePageState extends State<HomePage> {
         try {
           await db.collection('users').doc(user.uid).set({
             'online': false,
-          }, SetOptions(merge: true));
+          }, SetOptions(merge: true)).timeout(const Duration(seconds: 2));
         } catch (_) {
           // Sign out must still work if the offline-status update fails.
         }
