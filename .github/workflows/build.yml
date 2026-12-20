@@ -78,7 +78,15 @@ jobs:
         run: flutter analyze --no-pub
 
       - name: Build release APK
-        run: flutter build apk --release
+        env:
+          TURN_URL: ${{ secrets.TURN_URL }}
+          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
+        run: |
+          flutter build apk --release \
+            --dart-define=TURN_URL="$TURN_URL" \
+            --dart-define=TURN_USERNAME="$TURN_USERNAME" \
+            --dart-define=TURN_CREDENTIAL="$TURN_CREDENTIAL"
 
       - name: Verify APK
         run: test -s build/app/outputs/flutter-apk/app-release.apk
