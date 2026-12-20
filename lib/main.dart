@@ -871,20 +871,42 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> prepareChat() async {
     final chat = db.collection('chats').doc(chatId);
 
-    // Firestore queues this write locally while offline. Do not wait for
-    // the server before allowing the user to open and use the conversation.
-    chat.set({
+    // Create/confirm the parent chat document before starting the messages
+    // listener. Firestore rejects reads from /messages when the parent chat
+    // does not yet exist or the current user is not in its members list.
+    final write = chat.set({
       'members': members,
       'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true)).then<void>((_) {}, onError: (Object error) {
-      if (mounted) showMessage(context, 'Chat sync pending: $error');
-    });
+    }, SetOptions(merge: true));
 
-    if (mounted) {
-      setState(() {
-        chatReady = true;
-        chatError = null;
+    // Keep the offline-first behavior: when offline, the write stays queued
+    // locally. The timeout only releases the UI; it does not cancel the write.
+    try {
+      await write.timeout(const Duration(seconds: 4));
+      if (mounted) {
+        setState(() {
+          chatReady = true;
+          chatError = null;
+        });
+      }
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+          chatReady = true;
+          chatError = null;
+        });
+      }
+      write.then<void>((_) {}, onError: (Object error) {
+        if (mounted) showMessage(context, 'Chat sync failed: $error');
       });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          chatReady = false;
+          chatError = error.toString();
+        });
+        showMessage(context, 'Could not open chat: $error');
+      }
     }
   }
 
