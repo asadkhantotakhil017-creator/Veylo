@@ -869,67 +869,72 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> prepareChat() async {
-    try {
-      final chat = db.collection('chats').doc(chatId);
+    final chat = db.collection('chats').doc(chatId);
 
-      // Create the parent chat document before reading messages.
-      await chat.set({
-        'members': members,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+    // Firestore queues this write locally while offline. Do not wait for
+    // the server before allowing the user to open and use the conversation.
+    chat.set({
+      'members': members,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true)).then<void>((_) {}, onError: (Object error) {
+      if (mounted) showMessage(context, 'Chat sync pending: $error');
+    });
 
-      if (mounted) {
-        setState(() {
-          chatReady = true;
-          chatError = null;
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          chatError = error.toString();
-        });
-      }
+    if (mounted) {
+      setState(() {
+        chatReady = true;
+        chatError = null;
+      });
     }
   }
 
   Future<void> sendMessage() async {
     final text = messageController.text.trim();
+    final me = auth.currentUser;
 
-    if (text.isEmpty || sending || !chatReady) return;
+    if (text.isEmpty || sending || !chatReady || me == null) return;
 
     setState(() => sending = true);
 
+    // Read only from the local Firestore cache. A network read here would
+    // block sending when the phone has no internet connection.
+    var myName = 'User';
     try {
-      final me = auth.currentUser!;
-      final chat = db.collection('chats').doc(chatId);
+      final userDoc = await db.collection('users').doc(me.uid)
+          .get(const GetOptions(source: Source.cache));
+      myName = (userDoc.data()?['username'] ?? 'User').toString();
+    } catch (_) {}
 
-      final userDoc = await db.collection('users').doc(me.uid).get();
-      final myName = userDoc.data()?['username'] ?? 'User';
+    final chat = db.collection('chats').doc(chatId);
+    final messageRef = chat.collection('messages').doc();
+    final now = Timestamp.now();
 
-      // Keep the same members order for both chat users.
-      await chat.set({
-        'members': members,
-        'lastMessage': text,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+    // Firestore Android persistence stores these writes locally and syncs
+    // them automatically when connectivity returns. Keep a local timestamp
+    // so the message appears immediately in the ordered message stream.
+    final messageWrite = messageRef.set({
+      'text': text,
+      'senderId': me.uid,
+      'senderName': myName,
+      'receiverId': widget.receiverId,
+      'createdAt': now,
+      'serverCreatedAt': FieldValue.serverTimestamp(),
+    });
+    messageWrite.then<void>((_) {}, onError: (Object error) {
+      if (mounted) showMessage(context, 'Message could not sync: $error');
+    });
 
-      await chat.collection('messages').add({
-        'text': text,
-        'senderId': me.uid,
-        'senderName': myName,
-        'receiverId': widget.receiverId,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+    final chatWrite = chat.set({
+      'members': members,
+      'lastMessage': text,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    chatWrite.then<void>((_) {}, onError: (Object error) {
+      if (mounted) showMessage(context, 'Chat could not sync: $error');
+    });
 
-      messageController.clear();
-    } catch (error) {
-      if (mounted) {
-        showMessage(context, 'Message failed: $error');
-      }
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
+    messageController.clear();
+    if (mounted) setState(() => sending = false);
   }
 
   String formatTime(dynamic timestamp) {
@@ -1146,13 +1151,17 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
     setState(() => creating = true);
     try {
       final members = <String>{me.uid, ...selectedUsers}.toList()..sort();
-      final ref = await db.collection('chats').add({
+      final ref = db.collection('chats').doc();
+      final createWrite = ref.set({
         'isGroup': true,
         'groupName': name,
         'members': members,
         'createdBy': me.uid,
-        'createdAt': FieldValue.serverTimestamp(),
+        'createdAt': Timestamp.now(),
         'updatedAt': FieldValue.serverTimestamp(),
+      });
+      createWrite.then<void>((_) {}, onError: (Object error) {
+        if (mounted) showMessage(context, 'Group will sync when possible: $error');
       });
 
       if (!mounted) return;
@@ -1287,27 +1296,35 @@ class _GroupChatPageState extends State<GroupChatPage> {
     if (text.isEmpty || me == null || sending) return;
 
     setState(() => sending = true);
+    var senderName = 'User';
     try {
-      final userDoc = await db.collection('users').doc(me.uid).get();
-      final senderName = (userDoc.data()?['username'] ?? 'User').toString();
-      final chat = db.collection('chats').doc(widget.chatId);
+      final userDoc = await db.collection('users').doc(me.uid)
+          .get(const GetOptions(source: Source.cache));
+      senderName = (userDoc.data()?['username'] ?? 'User').toString();
+    } catch (_) {}
 
-      await chat.collection('messages').add({
-        'text': text,
-        'senderId': me.uid,
-        'senderName': senderName,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      await chat.set({
-        'lastMessage': text,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-      messageController.clear();
-    } catch (error) {
-      if (mounted) showMessage(context, 'Message failed: $error');
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
+    final chat = db.collection('chats').doc(widget.chatId);
+    final messageWrite = chat.collection('messages').doc().set({
+      'text': text,
+      'senderId': me.uid,
+      'senderName': senderName,
+      'createdAt': Timestamp.now(),
+      'serverCreatedAt': FieldValue.serverTimestamp(),
+    });
+    messageWrite.then<void>((_) {}, onError: (Object error) {
+      if (mounted) showMessage(context, 'Message could not sync: $error');
+    });
+
+    final chatWrite = chat.set({
+      'lastMessage': text,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    chatWrite.then<void>((_) {}, onError: (Object error) {
+      if (mounted) showMessage(context, 'Chat could not sync: $error');
+    });
+
+    messageController.clear();
+    if (mounted) setState(() => sending = false);
   }
 
   String groupTime(dynamic timestamp) {
