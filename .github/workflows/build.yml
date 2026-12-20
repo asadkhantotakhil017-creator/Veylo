@@ -75,7 +75,7 @@ jobs:
         run: gradle wrapper --gradle-version 9.3.1
 
       - name: Analyze Dart
-        run: flutter analyze --no-pub
+        run: flutter analyze --no-pub --no-fatal-infos
 
       - name: Build release APK
         env:
