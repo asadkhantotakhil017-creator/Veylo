@@ -91,6 +91,16 @@ jobs:
       - name: Verify APK
         run: test -s build/app/outputs/flutter-apk/app-release.apk
 
+      - name: Verify APK signature and package
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK"
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort | tail -n 1)
+          test -n "$AAPT"
+          "$AAPT" dump badging "$APK" | grep -q "package: name='com.veylo.app'"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
