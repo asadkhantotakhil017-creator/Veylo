@@ -25,6 +25,14 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+
+    // Sign release APKs so Android can install the downloaded build.
+    // For sideload/testing we use the runner's generated debug certificate.
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
+    }
 }
 
 flutter {
