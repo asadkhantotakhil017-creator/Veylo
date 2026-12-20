@@ -1018,7 +1018,7 @@ class _ChatPageState extends State<ChatPage> {
                         .doc(chatId)
                         .collection('messages')
                         .orderBy('createdAt', descending: true)
-                        .snapshots(),
+                        .snapshots(includeMetadataChanges: true),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
                         return const Center(
@@ -1070,12 +1070,23 @@ class _ChatPageState extends State<ChatPage> {
                                     style: const TextStyle(fontSize: 16),
                                   ),
                                   const SizedBox(height: 5),
-                                  Text(
-                                    formatTime(data['createdAt']),
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      color: Colors.white70,
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        formatTime(data['createdAt']),
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          color: Colors.white70,
+                                        ),
+                                      ),
+                                      if (isMe && messages[index].metadata.hasPendingWrites) ...[
+                                        const SizedBox(width: 6),
+                                        const Icon(Icons.schedule, size: 11, color: Colors.white70),
+                                        const SizedBox(width: 3),
+                                        const Text('Waiting to send', style: TextStyle(fontSize: 10, color: Colors.white70)),
+                                      ],
+                                    ],
                                   ),
                                 ],
                               ),
@@ -1362,7 +1373,7 @@ class _GroupChatPageState extends State<GroupChatPage> {
               stream: db.collection('chats').doc(widget.chatId)
                   .collection('messages')
                   .orderBy('createdAt', descending: true)
-                  .snapshots(),
+                  .snapshots(includeMetadataChanges: true),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return const Center(child: Text('Could not load messages.'));
@@ -1403,9 +1414,20 @@ class _GroupChatPageState extends State<GroupChatPage> {
                               )),
                             Text((data['text'] ?? '').toString()),
                             const SizedBox(height: 4),
-                            Text(
-                              groupTime(data['createdAt']),
-                              style: const TextStyle(fontSize: 10, color: Colors.white60),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  groupTime(data['createdAt']),
+                                  style: const TextStyle(fontSize: 10, color: Colors.white60),
+                                ),
+                                if (isMe && messages[index].metadata.hasPendingWrites) ...[
+                                  const SizedBox(width: 6),
+                                  const Icon(Icons.schedule, size: 11, color: Colors.white60),
+                                  const SizedBox(width: 3),
+                                  const Text('Waiting to send', style: TextStyle(fontSize: 10, color: Colors.white60)),
+                                ],
+                              ],
                             ),
                           ],
                         ),
