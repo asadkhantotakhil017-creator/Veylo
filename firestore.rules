@@ -4,73 +4,99 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
-    function isChatMember(chatId) {
-      return signedIn() && request.auth.uid in
-        get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/chats/$(chatId);
     }
+
+    function isChatMember(chatId) {
+      return signedIn()
+        && exists(chatPath(chatId))
+        && get(chatPath(chatId)).data.members is list
+        && request.auth.uid in get(chatPath(chatId)).data.members;
+    }
+
     function isCallParticipant(callId) {
-      let call = get(/databases/$(database)/documents/calls/$(callId)).data;
-      return signedIn() &&
-        (request.auth.uid == call.callerId || request.auth.uid == call.calleeId);
+      return signedIn()
+        && exists(/databases/$(database)/documents/calls/$(callId))
+        && (
+          request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+          || request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.calleeId
+        );
     }
 
     match /users/{userId} {
       allow read: if signedIn();
-      allow create: if signedIn() && request.auth.uid == userId
+      allow create: if signedIn()
+        && request.auth.uid == userId
         && request.resource.data.uid == userId
         && request.resource.data.keys().hasOnly(['uid', 'username', 'online', 'createdAt']);
-      allow update: if signedIn() && request.auth.uid == userId
+      allow update: if signedIn()
+        && request.auth.uid == userId
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.keys().hasOnly(['uid', 'username', 'online', 'createdAt', 'lastSeen']);
       allow delete: if signedIn() && request.auth.uid == userId;
     }
 
     match /privateUsers/{userId} {
-      allow read, create, update, delete: if signedIn() &&
-        request.auth.uid == userId;
+      allow read, create, update, delete: if signedIn() && request.auth.uid == userId;
     }
 
     match /chats/{chatId} {
-      allow read: if signedIn() && request.auth.uid in resource.data.members;
-      allow create: if signedIn() && request.auth.uid in request.resource.data.members
+      allow read: if signedIn()
+        && resource.data.members is list
+        && request.auth.uid in resource.data.members;
+
+      allow create: if signedIn()
         && request.resource.data.members is list
         && request.resource.data.members.size() >= 2
-        && request.resource.data.members.size() <= 50;
-      allow update: if signedIn() && request.auth.uid in resource.data.members
+        && request.resource.data.members.size() <= 50
+        && request.auth.uid in request.resource.data.members;
+
+      allow update: if signedIn()
+        && resource.data.members is list
+        && request.auth.uid in resource.data.members
         && request.resource.data.members == resource.data.members;
-      allow delete: if signedIn() && request.auth.uid in resource.data.members;
+
+      allow delete: if signedIn()
+        && resource.data.members is list
+        && request.auth.uid in resource.data.members;
 
       match /messages/{messageId} {
         allow read: if isChatMember(chatId);
+
         allow create: if isChatMember(chatId)
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 5000;
+
         allow update, delete: if isChatMember(chatId)
           && resource.data.senderId == request.auth.uid;
       }
     }
 
     match /calls/{callId} {
-      allow read: if signedIn() &&
-        (request.auth.uid == resource.data.callerId ||
-         request.auth.uid == resource.data.calleeId);
+      allow read: if signedIn()
+        && (request.auth.uid == resource.data.callerId
+          || request.auth.uid == resource.data.calleeId);
+
       allow create: if signedIn()
         && request.resource.data.callerId == request.auth.uid
         && request.resource.data.calleeId is string
         && request.resource.data.calleeId != request.auth.uid
         && request.resource.data.status in ['preparing', 'ringing'];
-      allow update: if signedIn()
-        && (request.auth.uid == resource.data.callerId ||
-            request.auth.uid == resource.data.calleeId)
+
+      allow update: if isCallParticipant(callId)
         && request.resource.data.callerId == resource.data.callerId
         && request.resource.data.calleeId == resource.data.calleeId;
-      allow delete: if signedIn() && request.auth.uid == resource.data.callerId;
+
+      allow delete: if signedIn()
+        && request.auth.uid == resource.data.callerId;
 
       match /{candidateCollection}/{candidateId} {
-        allow read, create: if candidateCollection in
-          ['callerCandidates', 'calleeCandidates'] && isCallParticipant(callId);
+        allow read, create: if candidateCollection in ['callerCandidates', 'calleeCandidates']
+          && isCallParticipant(callId);
         allow update, delete: if false;
       }
     }
