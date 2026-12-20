@@ -18,11 +18,16 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create: if signedIn() && request.auth.uid == userId
         && request.resource.data.uid == userId
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'online', 'createdAt']);
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'online', 'createdAt', 'lastSeen']);
       allow update: if signedIn() && request.auth.uid == userId
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.keys().hasOnly(['uid', 'username', 'online', 'createdAt']);
       allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /privateUsers/{userId} {
+      allow read, create, update, delete: if signedIn() &&
+        request.auth.uid == userId;
     }
 
     match /chats/{chatId} {
