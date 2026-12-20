@@ -1341,7 +1341,8 @@ class _CallPageState extends State<CallPage> {
           'calleeId': widget.peerId,
           'callerName': meDoc.data()?['username'] ?? 'User',
           'video': widget.video,
-          'status': 'ringing',
+          // Do not notify the receiver until the SDP offer is ready.
+          'status': 'preparing',
           'createdAt': FieldValue.serverTimestamp(),
         });
       }
@@ -1418,6 +1419,7 @@ class _CallPageState extends State<CallPage> {
         await peer!.setLocalDescription(offer);
         await call.update({
           'offer': {'type': offer.type, 'sdp': offer.sdp},
+          'status': 'ringing',
         });
         if (mounted) setState(() => status = 'Ringing...');
       }
