@@ -1,0 +1,116 @@
+name: Build Veylo Play Store Bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-play-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Check Play upload-key secrets
+        env:
+          VEYLO_UPLOAD_KEYSTORE_BASE64: ${{ secrets.VEYLO_UPLOAD_KEYSTORE_BASE64 }}
+          VEYLO_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.VEYLO_UPLOAD_KEYSTORE_PASSWORD }}
+          VEYLO_UPLOAD_KEY_ALIAS: ${{ secrets.VEYLO_UPLOAD_KEY_ALIAS }}
+          VEYLO_UPLOAD_KEY_PASSWORD: ${{ secrets.VEYLO_UPLOAD_KEY_PASSWORD }}
+        run: |
+          test -n "$VEYLO_UPLOAD_KEYSTORE_BASE64" || (echo "Missing GitHub secret: VEYLO_UPLOAD_KEYSTORE_BASE64" && exit 1)
+          test -n "$VEYLO_UPLOAD_KEYSTORE_PASSWORD" || (echo "Missing GitHub secret: VEYLO_UPLOAD_KEYSTORE_PASSWORD" && exit 1)
+          test -n "$VEYLO_UPLOAD_KEY_ALIAS" || (echo "Missing GitHub secret: VEYLO_UPLOAD_KEY_ALIAS" && exit 1)
+          test -n "$VEYLO_UPLOAD_KEY_PASSWORD" || (echo "Missing GitHub secret: VEYLO_UPLOAD_KEY_PASSWORD" && exit 1)
+
+      - name: Configure upload keystore
+        env:
+          VEYLO_UPLOAD_KEYSTORE_BASE64: ${{ secrets.VEYLO_UPLOAD_KEYSTORE_BASE64 }}
+        run: |
+          echo "$VEYLO_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/veylo-upload-key.jks"
+          test -s "$RUNNER_TEMP/veylo-upload-key.jks"
+
+      - name: Configure Firebase
+        run: |
+          mkdir -p android/app
+          cat > android/app/google-services.json <<'EOF'
+          {
+            "project_info": {
+              "project_number": "620133958384",
+              "project_id": "veylo-1340c",
+              "storage_bucket": "veylo-1340c.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:620133958384:android:d6773f806b6ea39863f835",
+                  "android_client_info": {
+                    "package_name": "com.veylo.app"
+                  }
+                },
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyCehOBC2thevNBKJeAiISh06g3Hl6RNX7w"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          grep -q '"package_name": "com.veylo.app"' android/app/google-services.json
+
+      - name: Get Flutter packages
+        run: flutter pub get
+
+      - name: Generate Gradle wrapper
+        working-directory: android
+        run: gradle wrapper --gradle-version 9.3.1
+
+      - name: Analyze Dart
+        run: flutter analyze --no-pub --no-fatal-infos
+
+      - name: Build signed Android App Bundle
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/veylo-upload-key.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.VEYLO_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.VEYLO_UPLOAD_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.VEYLO_UPLOAD_KEY_PASSWORD }}
+        run: flutter build appbundle --release
+
+      - name: Verify bundle and upload signature
+        run: |
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          test -s "$AAB"
+          jarsigner -verify -verbose -certs "$AAB"
+          unzip -l "$AAB" | grep -q 'base/manifest/AndroidManifest.xml'
+
+      - name: Upload Play Store AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: Veylo-Play-Store-AAB
+          path: build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
