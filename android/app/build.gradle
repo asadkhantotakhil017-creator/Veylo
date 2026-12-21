@@ -5,16 +5,18 @@ plugins {
     id 'com.google.gms.google-services'
 }
 
+def uploadKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
 android {
     namespace 'com.veylo.app'
-    compileSdk flutter.compileSdkVersion
+    compileSdk 36
 
     defaultConfig {
         applicationId 'com.veylo.app'
-        minSdk flutter.minSdkVersion
-        targetSdk flutter.targetSdkVersion
-        versionCode 1
-        versionName '1.0'
+        minSdk 23
+        targetSdk 36
+        versionCode 2
+        versionName '1.0.1'
     }
 
     compileOptions {
@@ -26,11 +28,24 @@ android {
         jvmTarget = '17'
     }
 
-    // Sign release APKs so Android can install the downloaded build.
-    // For sideload/testing we use the runner's generated debug certificate.
+    signingConfigs {
+        release {
+            if (uploadKeystorePath != null && !uploadKeystorePath.isEmpty()) {
+                storeFile file(uploadKeystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            // Play Store builds use the private upload key supplied by GitHub Secrets.
+            // Local/test builds retain debug signing until the upload key is configured.
+            signingConfig uploadKeystorePath != null && !uploadKeystorePath.isEmpty()
+                ? signingConfigs.release
+                : signingConfigs.debug
         }
     }
 }
